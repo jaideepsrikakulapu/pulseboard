@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Your workspace{% endblock %}
+{% block content %}
+<main class="app-shell content-width">
+  <aside class="side-rail">
+    <div class="rail-label">WORKSPACE</div><a class="rail-link active" href="{{ url_for('dashboard') }}"><span>▦</span> Overview</a>
+    <div class="rail-label rail-gap">YOUR ACCOUNT</div><div class="profile-mini"><div class="avatar avatar-large">{{ current_user.username[:1]|upper }}</div><div><b>{{ current_user.username }}</b><small>Workspace member</small></div></div>
+    <div class="rail-bottom"><span class="live-indicator"></span> PulseBoard services ready</div>
+  </aside>
+
+  <section class="main-content">
+    <div class="page-heading">
+      <div><div class="eyebrow">YOUR COMMAND CENTER</div><h1>Good to see you, {{ current_user.username }}.</h1><p class="muted">Your projects, progress and team activity — all in one place.</p></div>
+      <div class="heading-date" id="current-clock">--:--:--</div>
+    </div>
+
+    <div class="metric-row">
+      <article class="metric-card"><span class="metric-icon violet">▦</span><small>PROJECT TASKS</small><strong>{{ total_tasks }}</strong><em>Across your workspaces</em></article>
+      <article class="metric-card"><span class="metric-icon teal">✓</span><small>COMPLETED</small><strong>{{ completed_tasks }}</strong><em>Successfully delivered</em></article>
+      <article class="metric-card"><span class="metric-icon amber">◷</span><small>OPEN WORK</small><strong>{{ open_tasks }}</strong><em>Still in progress</em></article>
+      <article class="metric-card"><span class="metric-icon blue">⌁</span><small>WORKSPACES</small><strong>{{ projects|length }}</strong><em>Projects you can access</em></article>
+    </div>
+
+    <div class="content-grid dashboard-grid">
+      <section class="surface projects-surface">
+        <div class="surface-heading"><div><div class="eyebrow">COLLABORATE</div><h2>Your workspaces</h2></div><span class="count-pill">{{ projects|length }} total</span></div>
+        <div class="workspace-list">
+          {% for project in projects %}
+          <a class="workspace-item" href="{{ url_for('workspace', project_id=project.id) }}">
+            <div class="project-icon">{{ project.name[:1]|upper }}</div>
+            <div class="workspace-info"><b>{{ project.name }}</b><span>{{ project.description or 'Shared engineering workspace' }}</span><small>Invite code: <strong>{{ project.join_code }}</strong></small></div>
+            <span class="workspace-arrow">↗</span>
+          </a>
+          {% else %}
+          <div class="empty-state">No workspaces yet. Create one to get started.</div>
+          {% endfor %}
+        </div>
+        <div class="create-forms">
+          <form method="post" action="{{ url_for('create_workspace') }}" class="inline-create">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input name="name" maxlength="90" placeholder="New workspace name" required>
+            <input name="description" maxlength="300" placeholder="Short description (optional)">
+            <button class="button button-primary" type="submit">＋ Create</button>
+          </form>
+          <form method="post" action="{{ url_for('join_workspace') }}" class="join-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input name="join_code" maxlength="12" placeholder="Enter a teammate's invite code" required>
+            <button class="button button-outline" type="submit">Join workspace</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="surface activity-surface">
+        <div class="surface-heading"><div><div class="eyebrow">WHAT'S HAPPENING</div><h2>Recent activity</h2></div><span class="live-pill"><i></i> SYNCED</span></div>
+        <div class="activity-list">
+          {% for item in recent_activity %}
+          <div class="activity-item"><span class="activity-dot"></span><div><p>{{ item.message }}</p><small>{{ item.user.username if item.user else 'System' }} · {{ item.created_at.strftime('%d %b, %H:%M') }}</small></div></div>
+          {% else %}
+          <div class="empty-state">Activity will appear here when your team starts working.</div>
+          {% endfor %}
+        </div>
+      </section>
+    </div>
+  </section>
+</main>
+{% endblock %}

@@ -1,0 +1,949 @@
+{% extends "base.html" %}
+
+{% block title %}{{ project.name }} · {{ section_labels[section] }}{% endblock %}
+
+{% block head %}
+<script src="https://cdn.socket.io/4.8.1/socket.io.min.js" crossorigin="anonymous"></script>
+{% endblock %}
+
+{% block content %}
+<main class="workspace-page content-width"
+      data-project-id="{{ project.id }}"
+      data-owner-id="{{ project.owner_id }}"
+      data-section="{{ section }}">
+
+  <!-- WORKSPACE INTRO -->
+  <section class="workspace-intro">
+    <div class="workspace-identity">
+      <a class="workspace-project-mark"
+         href="{{ url_for('dashboard') }}"
+         aria-label="All workspaces">
+        {{ project.name[:1]|upper }}
+      </a>
+
+      <div class="workspace-identity-copy">
+        <div class="workspace-breadcrumb">
+          <a href="{{ url_for('dashboard') }}">Workspaces</a>
+          <span>/</span>
+          <span>{{ project.name }}</span>
+        </div>
+
+        <h1>{{ project.name }}</h1>
+        <p>{{ project.description or 'A shared space to plan, coordinate and deliver work.' }}</p>
+      </div>
+    </div>
+
+    <div class="workspace-intro-actions">
+      <div class="invite-box">
+        <small>WORKSPACE INVITE CODE</small>
+        <div>
+          <code>{{ project.join_code }}</code>
+          <button id="copy-code" class="icon-button" type="button"
+                  title="Copy invite code"
+                  aria-label="Copy invite code">⧉</button>
+        </div>
+
+        <span>Expires {{ project.join_code_expires_at.strftime('%d %b %Y %H:%M UTC') }}</span>
+
+        {% if project.owner_id == current_user.id %}
+        <form method="post"
+              action="{{ url_for('rotate_invite', project_id=project.id) }}"
+              data-confirm="Replace the current invite code? Existing unused codes will stop working.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-quiet button-small" type="submit">
+            Rotate code
+          </button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
+  <!-- WORKSPACE NAVIGATION -->
+  <nav class="workspace-tabs" aria-label="Workspace pages">
+
+    <a class="workspace-tab {% if section == 'board' %}active{% endif %}"
+       href="{{ url_for('workspace_page', project_id=project.id, section='board') }}"
+       {% if section == 'board' %}aria-current="page"{% endif %}>
+      <span class="tab-icon">▦</span>
+      <span>Project board</span>
+    </a>
+
+    <a class="workspace-tab {% if section == 'intelligence' %}active{% endif %}"
+       href="{{ url_for('workspace_page', project_id=project.id, section='intelligence') }}"
+       {% if section == 'intelligence' %}aria-current="page"{% endif %}>
+      <span class="tab-icon">◇</span>
+      <span>Pulse intelligence</span>
+    </a>
+
+    <a class="workspace-tab {% if section == 'chat' %}active{% endif %}"
+       href="{{ url_for('workspace_page', project_id=project.id, section='chat') }}"
+       {% if section == 'chat' %}aria-current="page"{% endif %}>
+      <span class="tab-icon">◌</span>
+      <span>Team chat</span>
+      <span id="workspace-chat-unread"
+            class="workspace-chat-unread"
+            hidden>0</span>
+    </a>
+
+    <a class="workspace-tab {% if section == 'meeting' %}active{% endif %}"
+       href="{{ url_for('workspace_page', project_id=project.id, section='meeting') }}"
+       {% if section == 'meeting' %}aria-current="page"{% endif %}>
+      <span class="tab-icon">◉</span>
+      <span>Live meeting</span>
+    </a>
+
+    <a class="workspace-tab {% if section == 'activity' %}active{% endif %}"
+       href="{{ url_for('workspace_page', project_id=project.id, section='activity') }}"
+       {% if section == 'activity' %}aria-current="page"{% endif %}>
+      <span class="tab-icon">◷</span>
+      <span>Activity feed</span>
+    </a>
+
+    <div class="workspace-live-meta">
+      <span class="workspace-live-status">
+        <i id="connection-dot" class="live-indicator"></i>
+        <span id="connection-label">Connecting</span>
+      </span>
+
+      <span class="workspace-online-count">
+        <b id="online-count">0</b> online
+      </span>
+
+      <div id="presence-list" class="presence-list workspace-presence-list">
+        <span class="muted-small">…</span>
+      </div>
+    </div>
+  </nav>
+
+  <!-- PAGE HEADING -->
+  <section class="workspace-page-heading">
+    <div>
+      <div class="eyebrow">{{ section_labels[section]|upper }} · WORKSPACE</div>
+
+      {% if section == 'board' %}
+        <h2>Make progress visible.</h2>
+        <p>Plan the work, keep ownership clear and move tasks forward together.</p>
+
+      {% elif section == 'intelligence' %}
+        <h2>See delivery friction before it grows.</h2>
+        <p>Understand the signals behind your project health and test recovery moves safely.</p>
+
+      {% elif section == 'chat' %}
+        <h2>One conversation. One team.</h2>
+        <p>Keep decisions, questions and quick updates close to the work.</p>
+
+      {% elif section == 'activity' %}
+        <h2>Everything that changed, in one place.</h2>
+        <p>A live, searchable timeline of the work happening across this workspace.</p>
+
+      {% else %}
+        <h2>Bring your team together.</h2>
+        <p>Start a private room, share its invite code and collaborate face to face.</p>
+      {% endif %}
+    </div>
+
+    <div class="workspace-page-badge">
+      <span class="page-badge-dot"></span>
+      {{ members|length }} {{ 'member' if members|length == 1 else 'members' }} in this workspace
+    </div>
+  </section>
+
+  <!-- PROJECT BOARD -->
+  {% if section == 'board' %}
+  <div class="workspace-toolbar board-toolbar">
+    <div class="member-stack">
+      {% for member in members[:5] %}
+      <span class="avatar" title="{{ member.username }}">
+        {{ member.username[:1]|upper }}
+      </span>
+      {% endfor %}
+
+      {% if members|length > 5 %}
+      <span class="avatar member-overflow">+{{ members|length - 5 }}</span>
+      {% endif %}
+
+      <span class="member-caption">
+        <b id="board-member-count">{{ members|length }}</b> teammates
+      </span>
+    </div>
+
+    <div class="toolbar-actions">
+      <label class="search-wrap" for="task-search">
+        <span>⌕</span>
+        <input id="task-search" placeholder="Search tasks…" autocomplete="off">
+      </label>
+
+      <button class="button button-primary" id="new-task-button" type="button">
+        ＋ New task
+      </button>
+    </div>
+  </div>
+
+  <section class="board-area board-page-area" id="board">
+    <div class="board-heading">
+      <div>
+        <h2>Delivery board</h2>
+        <span>Drag a task to update its status for everyone.</span>
+      </div>
+      <span class="live-pill"><i></i> LIVE BOARD</span>
+    </div>
+
+    <div class="kanban-board" id="kanban-board">
+      {% for status in statuses %}
+      <section class="kanban-column" data-status="{{ status }}">
+        <div class="column-heading">
+          <div>
+            <span class="column-dot dot-{{ status }}"></span>
+            <b>{{ status_labels[status] }}</b>
+          </div>
+          <span class="column-count">{{ tasks[status]|length }}</span>
+        </div>
+
+        <div class="task-list" data-drop-status="{{ status }}">
+          {% for task in tasks[status] %}
+          <article class="task-card"
+                   draggable="true"
+                   data-task-id="{{ task.id }}"
+                   data-status="{{ task.status }}">
+
+            <div class="task-card-top">
+              <span class="priority-label priority-{{ task.priority }}">
+                {{ task.priority }}
+              </span>
+
+              {% if task.creator_id == current_user.id or task.assignee_id == current_user.id or project.owner_id == current_user.id %}
+              <button class="task-menu delete-task"
+                      type="button"
+                      title="Delete task"
+                      aria-label="Delete task">×</button>
+              {% endif %}
+            </div>
+
+            <h3>{{ task.title }}</h3>
+
+            {% if task.description %}
+            <p>{{ task.description }}</p>
+            {% endif %}
+
+            <div class="task-card-foot">
+              <span class="assignee-avatar">
+                {{ task.assignee.username[:1]|upper if task.assignee else '?' }}
+              </span>
+              <small>{{ task.assignee.username if task.assignee else 'Unassigned' }}</small>
+              <span class="task-id">#{{ task.id }}</span>
+            </div>
+          </article>
+          {% endfor %}
+        </div>
+
+        <button class="add-task-inline" type="button" data-add-status="{{ status }}">
+          ＋ Add a task
+        </button>
+      </section>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <!-- PULSE INTELLIGENCE -->
+  {% if section == 'intelligence' %}
+  <section class="surface pulse-insights pulse-page"
+           id="pulse-intelligence"
+           aria-labelledby="pulse-title">
+
+    <div class="pulse-header">
+      <div>
+        <div class="eyebrow">PULSEBOARD SIGNAL ENGINE</div>
+        <h2 id="pulse-title">Delivery intelligence</h2>
+        <p class="pulse-subtitle">A transparent view of delivery health, bottlenecks and team workload.</p>
+      </div>
+
+      <div class="pulse-live">
+        <span class="pulse-live-dot"></span>
+        <span>LIVE SIGNALS</span>
+        <small id="pulse-updated">Analysing workspace…</small>
+      </div>
+    </div>
+
+    <div class="pulse-overview">
+      <div class="pulse-health-card">
+        <div id="pulse-health-ring" class="pulse-health-ring">
+          <div>
+            <strong id="pulse-health-score">—</strong>
+            <small>/100</small>
+          </div>
+        </div>
+
+        <div class="pulse-health-copy">
+          <span id="pulse-health-label" class="pulse-state">Calculating</span>
+          <p id="pulse-summary">Reading current task signals…</p>
+        </div>
+      </div>
+
+      <div class="pulse-metrics" aria-live="polite">
+        <div class="pulse-metric">
+          <small>ACTIVE WORK</small>
+          <strong id="pulse-active">—</strong>
+          <span>In progress + review</span>
+        </div>
+
+        <div class="pulse-metric">
+          <small>COMPLETED</small>
+          <strong id="pulse-completion">—</strong>
+          <span id="pulse-completed-count">Tasks completed</span>
+        </div>
+
+        <div class="pulse-metric">
+          <small>STALLED</small>
+          <strong id="pulse-stalled">—</strong>
+          <span>Unchanged for 72h+</span>
+        </div>
+
+        <div class="pulse-metric">
+          <small>UNOWNED HIGH</small>
+          <strong id="pulse-unassigned">—</strong>
+          <span>Open, high-priority tasks</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="pulse-detail-grid">
+      <section class="pulse-detail-block">
+        <div class="pulse-block-heading">
+          <div>
+            <span class="pulse-mini-icon">↗</span>
+            <b>Recommended recovery moves</b>
+          </div>
+          <small>WHY IT MATTERS</small>
+        </div>
+
+        <div id="pulse-recommendations" class="pulse-recommendations">
+          <p class="pulse-empty">Loading recommendations…</p>
+        </div>
+      </section>
+
+      <section class="pulse-detail-block">
+        <div class="pulse-block-heading">
+          <div>
+            <span class="pulse-mini-icon">◎</span>
+            <b>Active workload balance</b>
+          </div>
+          <small>OPEN WIP</small>
+        </div>
+
+        <div id="pulse-team-load" class="pulse-team-load">
+          <p class="pulse-empty">Loading team load…</p>
+        </div>
+      </section>
+    </div>
+
+    <div class="pulse-simulator">
+      <div class="simulator-copy">
+        <div class="eyebrow">COUNTERFACTUAL PLANNER</div>
+        <h3>What happens if we rebalance?</h3>
+        <p>Preview the effect of assigning a task to another teammate. The preview does not change saved data.</p>
+      </div>
+
+      <div class="simulator-controls">
+        <label>
+          Task
+          <select id="pulse-sim-task">
+            {% for status in statuses if status != 'done' %}
+              {% for task in tasks[status] %}
+              <option value="{{ task.id }}"
+                      data-current-assignee="{{ task.assignee_id if task.assignee_id is not none else '' }}">
+                #{{ task.id }} · {{ task.title }}
+              </option>
+              {% endfor %}
+            {% endfor %}
+
+            {% if not tasks['backlog'] and not tasks['in_progress'] and not tasks['review'] %}
+            <option value="">No open tasks available</option>
+            {% endif %}
+          </select>
+        </label>
+
+        <label>
+          Simulated owner
+          <select id="pulse-sim-assignee">
+            <option value="">Unassigned</option>
+            {% for member in members %}
+            <option value="{{ member.id }}">{{ member.username }}</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <button id="pulse-simulate" class="button button-outline" type="button">
+          Preview impact
+        </button>
+      </div>
+
+      <div id="pulse-sim-result" class="pulse-sim-result" hidden aria-live="polite"></div>
+
+      <button id="pulse-apply-simulation"
+              class="button button-primary pulse-apply"
+              type="button"
+              disabled>
+        Apply reassignment
+      </button>
+    </div>
+
+    <p class="pulse-method-note" id="pulse-method-note">
+      The score is a transparent heuristic based on task age, priority, review volume and active workload—not an AI prediction or a due-date guarantee.
+    </p>
+  </section>
+  {% endif %}
+
+  <!-- TEAM CHAT -->
+  {% if section == 'chat' %}
+  <div class="chat-page-grid">
+
+    <section class="surface chat-page-card" id="team-chat">
+
+      <div class="chat-topbar">
+        <div class="chat-brand-mark">✦</div>
+
+        <div class="chat-title-copy">
+          <div class="eyebrow">TEAM COMMUNICATION</div>
+
+          <div class="chat-title-line">
+            <h2>{{ project.name }} chat</h2>
+            <span class="chat-secure-label"><i></i> Workspace-only</span>
+          </div>
+
+          <small class="chat-online-label">
+            <span id="chat-online-count">{{ members|length }}</span>
+            workspace members ·
+            <span id="chat-connection-state">connecting…</span>
+          </small>
+        </div>
+
+        <!-- CHAT HEADER ACTIONS -->
+        <div class="chat-header-actions">
+
+          <button class="chat-icon-button"
+                  type="button"
+                  id="chat-notification-toggle"
+                  title="Enable desktop notifications"
+                  aria-label="Enable desktop notifications">
+            🔔
+          </button>
+
+          <button class="chat-icon-button"
+                  type="button"
+                  id="chat-search-toggle"
+                  title="Search messages"
+                  aria-label="Search messages">
+            ⌕
+          </button>
+
+        </div>
+      </div>
+
+      <!-- SEARCH PANEL -->
+      <div class="chat-search-panel" id="chat-search-panel" hidden>
+        <span>⌕</span>
+        <input id="chat-search-input"
+               type="search"
+               placeholder="Search conversation…"
+               autocomplete="off">
+        <small id="chat-search-count">All messages</small>
+        <button type="button"
+                id="chat-search-clear"
+                aria-label="Clear search">×</button>
+      </div>
+
+      <!-- TEAM STRIP -->
+      <div class="chat-team-strip">
+        <div class="chat-team-avatars" id="chat-team-avatars">
+          {% for member in members[:6] %}
+          <span class="chat-team-avatar" title="{{ member.username }}">
+            {{ member.username[:1]|upper }}
+          </span>
+          {% endfor %}
+        </div>
+
+        <span class="chat-team-count">{{ members|length }} in this workspace</span>
+
+        <span class="chat-live-indicator" id="chat-live-indicator">
+          <i></i> LIVE
+        </span>
+      </div>
+
+      <!-- CHAT MESSAGES -->
+      <div class="chat-messages"
+           id="chat-messages"
+           aria-live="polite"
+           aria-label="Chat messages">
+
+        {% if messages %}
+          {% for message in messages %}
+          <div class="chat-message {% if message.user_id == current_user.id %}own-message{% endif %}"
+               data-chat-message>
+
+            <span class="chat-avatar">
+              {{ message.user.username[:1]|upper }}
+            </span>
+
+            <div class="chat-message-content">
+              <div class="chat-message-author">
+                <b>{{ message.user.username }}</b>
+                <small>{{ message.created_at.strftime('%d %b · %H:%M') }}</small>
+              </div>
+
+              <div class="chat-bubble">
+                <p>{{ message.body }}</p>
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+
+        {% else %}
+        <div class="chat-empty-state" id="chat-empty-state">
+          <span class="chat-empty-icon">✦</span>
+          <b>Start the conversation</b>
+          <p>Share an update, ask a question or celebrate a small win with your team.</p>
+        </div>
+        {% endif %}
+      </div>
+
+      <button class="chat-new-messages"
+              id="chat-new-messages"
+              type="button"
+              hidden>
+        ↓ New messages
+      </button>
+
+      <div id="typing-indicator"
+           class="typing-indicator"
+           aria-live="polite"></div>
+
+      <!-- CHAT COMPOSER -->
+      <div class="chat-composer-wrap">
+
+        <div class="chat-emoji-picker" id="chat-emoji-picker" hidden>
+          {% for emoji in ['😀','🙌','🔥','🎯','✅','👀','💡','🚀','❤️','👏','🤝','🎉'] %}
+          <button type="button"
+                  class="chat-emoji-option"
+                  data-emoji="{{ emoji }}"
+                  aria-label="Insert {{ emoji }}">
+            {{ emoji }}
+          </button>
+          {% endfor %}
+        </div>
+
+        <form id="chat-form" class="chat-compose">
+
+          <div class="chat-input-shell">
+            <button class="chat-tool-button"
+                    type="button"
+                    id="chat-emoji-toggle"
+                    title="Add emoji"
+                    aria-label="Add emoji">☺</button>
+
+            <textarea id="chat-input"
+                      maxlength="1200"
+                      rows="1"
+                      placeholder="Write a message to your team…"
+                      autocomplete="off"
+                      aria-label="Message"></textarea>
+
+            <button class="chat-send-button"
+                    type="submit"
+                    aria-label="Send message"
+                    disabled>➤</button>
+          </div>
+
+          <div class="chat-compose-footer">
+            <small>Enter to send <span>·</span> Shift + Enter for a new line</small>
+            <small id="chat-char-count">0 / 1200</small>
+          </div>
+
+          <div id="chat-send-status"
+               class="chat-send-status"
+               role="status"></div>
+        </form>
+      </div>
+    </section>
+
+    <!-- CHAT SIDEBAR -->
+    <aside class="chat-aside">
+
+      <section class="surface chat-aside-card">
+        <div class="chat-aside-heading">
+          <span class="chat-aside-icon">◎</span>
+          <div>
+            <b>Workspace people</b>
+            <small>Who is around right now</small>
+          </div>
+        </div>
+
+        <div id="chat-member-list" class="chat-member-list">
+          {% for member in members %}
+          <div class="chat-member-row" data-username="{{ member.username }}">
+            <span class="avatar">{{ member.username[:1]|upper }}</span>
+
+            <span>
+              {{ member.username }}
+              {% if member.id == project.owner_id %}
+              <small>Workspace owner</small>
+              {% endif %}
+            </span>
+
+            <i class="member-status-dot"></i>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section class="surface chat-aside-card chat-guidelines">
+        <div class="eyebrow">A GOOD TEAM HABIT</div>
+        <h3>Keep the signal clear.</h3>
+        <p>Share enough context so teammates can act without needing another meeting.</p>
+
+        <div class="chat-guideline"><span>01</span> Lead with the update</div>
+        <div class="chat-guideline"><span>02</span> Mention the task when useful</div>
+        <div class="chat-guideline"><span>03</span> Close the loop when resolved</div>
+      </section>
+    </aside>
+  </div>
+  {% endif %}
+
+  <!-- LIVE MEETING -->
+  {% if section == 'meeting' %}
+  <section class="meeting-page surface"
+           id="live-meeting"
+           data-ice-servers="{{ ice_servers|tojson|forceescape }}"
+           aria-labelledby="meeting-title-heading">
+
+    <div class="meeting-page-header">
+      <div>
+        <div class="eyebrow">PULSEBOARD LIVE · PRIVATE WORKSPACE ROOM</div>
+        <h2 id="meeting-title-heading">Meet without leaving your workspace.</h2>
+        <p>Small team calls with live audio, video and screen sharing. Media is sent peer-to-peer.</p>
+      </div>
+
+      <div class="meeting-capacity">
+        <span class="meeting-live-dot"></span>
+        <b id="meeting-participant-count">0</b>
+        <small> / 6 participants</small>
+      </div>
+    </div>
+
+    <div class="meeting-setup-grid">
+      <div class="meeting-setup-card">
+        <label for="meeting-title">Meeting title</label>
+        <input id="meeting-title"
+               type="text"
+               maxlength="80"
+               placeholder="Sprint planning"
+               value="{{ project.name }} team sync">
+
+        <button id="meeting-create"
+                class="button button-primary"
+                type="button">
+          ＋ Create meeting room
+        </button>
+      </div>
+
+      <div class="meeting-setup-card meeting-join-card">
+        <label for="meeting-code">Join with an invite code</label>
+        <input id="meeting-code"
+               type="text"
+               maxlength="512"
+               placeholder="Paste a teammate's meeting code"
+               autocomplete="off"
+               autocapitalize="off"
+               spellcheck="false">
+
+        <button id="meeting-join"
+                class="button button-outline"
+                type="button">
+          Join meeting
+        </button>
+      </div>
+    </div>
+
+    <div class="meeting-share-bar">
+      <div class="meeting-share-copy">
+        <span class="meeting-share-icon">⌁</span>
+        <div>
+          <b>Room invitation</b>
+          <small id="meeting-share-hint">Create a room to generate a secure, time-limited invite code.</small>
+        </div>
+      </div>
+
+      <div class="meeting-share-actions">
+        <input id="meeting-share-code"
+               type="text"
+               readonly
+               aria-label="Generated meeting invite code"
+               placeholder="Your invite code appears here">
+
+        <button id="meeting-copy"
+                class="button button-small button-quiet"
+                type="button"
+                disabled>Copy code</button>
+      </div>
+    </div>
+
+    <div class="meeting-status-line"
+         id="meeting-status"
+         role="status"
+         aria-live="polite">
+      <i></i>
+      <span>Connect to your workspace to start a meeting.</span>
+    </div>
+
+    <div class="meeting-stage" id="meeting-stage">
+      <div class="meeting-placeholder" id="meeting-placeholder">
+        <span class="meeting-placeholder-icon">◉</span>
+        <b>Your meeting room is ready when you are.</b>
+        <p>Create a room or paste an invitation code from a teammate. Your browser will ask for camera and microphone access when you join.</p>
+      </div>
+
+      <article class="meeting-video-tile meeting-local-tile"
+               id="meeting-local-tile"
+               hidden>
+        <video id="meeting-local-video" autoplay muted playsinline></video>
+        <span class="meeting-video-name">You · This device</span>
+        <span class="meeting-video-state" id="meeting-local-state">Connecting media…</span>
+      </article>
+
+      <div class="meeting-remote-grid" id="meeting-remote-grid"></div>
+    </div>
+
+    <div class="meeting-controls" id="meeting-controls" hidden>
+      <button id="meeting-mic" class="meeting-control" type="button" disabled>
+        <span>🎙</span><b>Mute</b>
+      </button>
+
+      <button id="meeting-camera" class="meeting-control" type="button" disabled>
+        <span>▣</span><b>Camera off</b>
+      </button>
+
+      <button id="meeting-screen" class="meeting-control" type="button" disabled>
+        <span>▤</span><b>Share screen</b>
+      </button>
+
+      <button id="meeting-leave"
+              class="meeting-control meeting-leave"
+              type="button">
+        <span>↗</span><b>Leave meeting</b>
+      </button>
+    </div>
+
+    <p class="meeting-footnote">
+      For best results, use the HTTPS production domain or localhost, allow camera and microphone access, and configure a TURN server for participants behind restrictive networks. Rooms support up to six participants.
+    </p>
+  </section>
+  {% endif %}
+
+  <!-- ACTIVITY FEED -->
+  {% if section == 'activity' %}
+  <section class="activity-page-card surface" id="activity-feed">
+
+    <div class="activity-page-header">
+      <div>
+        <div class="eyebrow">WORKSPACE EVENTS</div>
+        <h2>Activity timeline</h2>
+        <p>Updates from your teammates, tasks and workspace settings.</p>
+      </div>
+
+      <span class="live-pill"><i></i> STREAMING LIVE</span>
+    </div>
+
+    <div class="activity-overview">
+      <div class="activity-stat">
+        <span class="activity-stat-icon">↗</span>
+        <div>
+          <small>RECENT EVENTS</small>
+          <b id="activity-total">{{ activities|length }}</b>
+        </div>
+      </div>
+
+      <div class="activity-stat">
+        <span class="activity-stat-icon violet">◎</span>
+        <div>
+          <small>TEAM MEMBERS</small>
+          <b>{{ members|length }}</b>
+        </div>
+      </div>
+
+      <div class="activity-stat">
+        <span class="activity-stat-icon amber">◷</span>
+        <div>
+          <small>LIVE UPDATES</small>
+          <b>Enabled</b>
+        </div>
+      </div>
+    </div>
+
+    <div class="activity-controls">
+      <label class="activity-search">
+        <span>⌕</span>
+        <input id="activity-search"
+               type="search"
+               placeholder="Search activity…"
+               autocomplete="off">
+      </label>
+
+      <div class="activity-filter-group"
+           role="group"
+           aria-label="Filter activity">
+
+        <button class="activity-filter active"
+                type="button"
+                data-activity-filter="all">All events</button>
+
+        <button class="activity-filter"
+                type="button"
+                data-activity-filter="tasks">Task updates</button>
+
+        <button class="activity-filter"
+                type="button"
+                data-activity-filter="team">Team events</button>
+      </div>
+    </div>
+
+    <div id="activity-list" class="activity-list activity-timeline">
+      {% for item in activities %}
+      <article class="activity-item"
+               data-activity-entry
+               data-category="{% if 'task' in item.message|lower or 'priority' in item.message|lower %}tasks{% else %}team{% endif %}">
+
+        <span class="activity-timeline-marker"><i></i></span>
+
+        <div class="activity-event-copy">
+          <p>{{ item.message }}</p>
+          <small>
+            {{ item.user.username if item.user else 'System' }}
+            <span>·</span>
+            {{ item.created_at.strftime('%d %b %Y, %H:%M') }}
+          </small>
+        </div>
+
+        <span class="activity-event-tag">
+          {% if 'task' in item.message|lower or 'priority' in item.message|lower %}
+          TASK
+          {% else %}
+          TEAM
+          {% endif %}
+        </span>
+      </article>
+
+      {% else %}
+      <div class="activity-empty" id="activity-empty">
+        <span>◷</span>
+        <b>No activity yet</b>
+        <p>When someone creates a task, joins or updates the workspace, it will appear here.</p>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="surface activity-telemetry">
+    <div class="telemetry-title">
+      <span>⌁</span>
+      <b>Application telemetry</b>
+      <small id="metric-time">loading</small>
+    </div>
+
+    <div class="telemetry-grid">
+      <div><small>CPU</small><b id="metric-cpu">—</b></div>
+      <div><small>MEMORY</small><b id="metric-ram">—</b></div>
+      <div><small>DISK</small><b id="metric-disk">—</b></div>
+    </div>
+
+    <div class="muted-small">
+      Live host metrics. Availability depends on the server's monitoring permissions.
+    </div>
+  </section>
+  {% endif %}
+
+</main>
+
+<!-- TASK DIALOG -->
+{% if section == 'board' %}
+<dialog id="task-dialog" class="task-dialog">
+  <form id="task-form" method="dialog">
+
+    <div class="dialog-heading">
+      <div>
+        <div class="eyebrow">WORK ITEM</div>
+        <h2>Create a task</h2>
+      </div>
+
+      <button class="icon-button"
+              type="button"
+              id="close-task-dialog">×</button>
+    </div>
+
+    <label>
+      Task title
+      <input id="task-title"
+             maxlength="140"
+             placeholder="What needs to get done?"
+             required>
+    </label>
+
+    <label>
+      Description
+      <textarea id="task-description"
+                maxlength="1200"
+                placeholder="Add context, acceptance criteria or useful links…"></textarea>
+    </label>
+
+    <div class="form-split">
+      <label>
+        Priority
+        <select id="task-priority">
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="low">Low</option>
+        </select>
+      </label>
+
+      <label>
+        Assign to
+        <select id="task-assignee">
+          <option value="">Unassigned</option>
+          {% for member in members %}
+          <option value="{{ member.id }}">{{ member.username }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+
+    <label>
+      Column
+      <select id="task-status">
+        {% for status in statuses %}
+        <option value="{{ status }}">{{ status_labels[status] }}</option>
+        {% endfor %}
+      </select>
+    </label>
+
+    <div class="dialog-actions">
+      <button type="button"
+              class="button button-outline"
+              id="cancel-task">Cancel</button>
+
+      <button type="submit"
+              class="button button-primary">Create task</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/workspace.js') }}"></script>
+
+{% if section == 'meeting' %}
+<script src="{{ url_for('static', filename='js/meeting.js') }}"></script>
+{% endif %}
+{% endblock %}
+```
