@@ -20,8 +20,7 @@ This release is a reviewed, source-only deployment package for the uploaded Puls
 
 ## Product features included
 
-- Username/email + password registration and sign-in/out without SMTP or email verification.
-- Removed SMTP configuration, mail delivery code, email-verification routes, and email-based password-reset routes/templates. Existing username/password authentication remains enabled. Password recovery must be handled through an administrator-controlled process because no email provider is configured.
+- Registration, sign-in/out, email verification and password-reset flows.
 - Workspace membership and expiring, rotatable invite codes.
 - Kanban tasks with assignment, priority, status and activity timeline.
 - Real-time updates, persisted team chat, typing indicators and online presence.
@@ -31,12 +30,12 @@ This release is a reviewed, source-only deployment package for the uploaded Puls
 
 ## Validation performed for this release
 
-- Automated application tests: **19 passed** using the dependency sources bundled in the uploaded Windows environment, under the available Python 3.13 runtime. This is useful application-level coverage, but it is not a replacement for the documented Python 3.12 target environment.
+- Updated the automated tests for username/password-only sign-up and sign-in. Python syntax compilation passed; the full test suite could not be executed in this Linux container because the uploaded virtual environment contains Windows-specific Python 3.12 dependencies while the available interpreter is Linux Python 3.13.
 - Fresh SQLite Alembic migration: passed; schema tables and revision were verified.
 - Smoke flow against the migrated database: registration, dashboard, workspace and Pulse API returned successful responses.
 - Python syntax compilation: passed.
 - JavaScript syntax checks (`node --check`): passed for all static JavaScript files.
-- Jinja parsing: all nine templates parsed successfully.
+- Jinja parsing: all six remaining templates parsed successfully.
 - Shell syntax checks and YAML parsing for the Compose and CI files: passed.
 - Production environment validator: passed with temporary synthetic values; no real credentials were used.
 
@@ -47,4 +46,4 @@ A Docker image build, live PostgreSQL/Redis deployment, browser-based WebRTC/TUR
 - Set unique production secrets and real PostgreSQL, Redis, domain and HTTPS values in a private `.env` or secret manager.
 - Use valid DNS and allow inbound TCP 80/443 at the VM/network firewall; never expose PostgreSQL, Redis or the app port publicly.
 - Configure a TURN provider for reliable WebRTC across restrictive networks. Use short-lived, scoped TURN credentials.
-- Test HTTPS registration and username/password sign-in, perform a database backup and restore drill, and complete the README's monitoring/security/load-test checklist.
+- Verify transactional email delivery, test HTTPS sign-in and password recovery, perform a database backup and restore drill, and complete the README's monitoring/security/load-test checklist.

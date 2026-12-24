@@ -8,9 +8,9 @@ The downloadable release is intentionally source-only: local `.env` files, virtu
 
 ## Product features
 
-- Username/email and password registration, sign in, and sign out. No SMTP server or email verification is required.
+- Registration, sign in, sign out, email verification and password-reset links. Verification links require an explicit CSRF-protected confirmation POST, so link pre-fetches do not activate accounts.
 - Passwords hashed with Werkzeug's scrypt method.
-- Versioned login IDs: password reset revokes existing login and remember cookies; Socket.IO events revalidate the handshake token version so stale connections cannot keep posting after a password reset.
+- Versioned login IDs: credential-version changes revoke existing sessions; Socket.IO events revalidate the handshake token version so stale connections cannot keep posting.
 - Workspaces with high-entropy 12-character invitation codes that expire after seven days; owners can rotate/revoke them, with membership checks.
 - Kanban: create, update, assign and delete tasks across four workflow states. Each workspace permits only one task per normalized title (case-insensitive, whitespace-normalized), regardless of creator or assignee. Duplicate create/rename requests return HTTP 409 and preserve the existing task.
 - Atomic task/activity database writes.
@@ -27,7 +27,7 @@ The downloadable release is intentionally source-only: local `.env` files, virtu
 
 ## Important status distinction
 
-This is a single-VM production-hardened deployment candidate, not a highly available multi-region service and not a claim of completed production acceptance. No application can be declared production-ready until it is configured, security-reviewed and load/restore-tested in its real environment. Before inviting real customers, configure a domain with valid DNS, TLS, durable PostgreSQL/Redis storage, backups, monitoring, and an operational incident/recovery process. This repository does not provide an external mail provider account or a registered domain.
+This is a single-VM production-hardened deployment candidate, not a highly available multi-region service and not a claim of completed production acceptance. No application can be declared production-ready until it is configured, security-reviewed and load/restore-tested in its real environment. Before inviting real customers, configure a domain with valid DNS, TLS, SMTP credentials, durable PostgreSQL/Redis storage, backups, monitoring, and an operational incident/recovery process. This repository does not provide an external mail provider account or a registered domain.
 
 ## A. Local development
 
@@ -46,7 +46,7 @@ pip install -r requirements.txt
 
 Open `http://127.0.0.1:5000` locally. For a short Azure VM test only, start with `HOST=0.0.0.0 ./start_dev.sh`, allow TCP 5000 from your own IP, then stop this development server. Do not leave the Flask development server exposed publicly.
 
-In development, SQLite is used. Account registration and username/password sign-in work without SMTP in both development and production.
+In development, SQLite is used and new accounts are marked email-verified so the demo can run without SMTP. Do not use this mode for production.
 
 ### Windows / VS Code PowerShell
 
@@ -89,11 +89,13 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-Use the outputs as `SECRET_KEY`, `POSTGRES_PASSWORD`, and `REDIS_PASSWORD`, respectively. Set `DOMAIN` and `APP_ORIGIN` to the exact public domain. Do not add SMTP settings; they are not used. Protect the file:
+Use the outputs as `SECRET_KEY`, `POSTGRES_PASSWORD`, and `REDIS_PASSWORD`, respectively. Set `DOMAIN` and `APP_ORIGIN` to the exact public domain, and enter your SMTP host, username, password and sender. Do not use the sample values. If your SMTP password contains `$`, `#`, spaces or quotes, wrap the value in single quotes in `.env` so Compose treats it literally. Protect the file:
 
 ```bash
 chmod 600 .env
 ```
+
+`MAIL_FROM` can be a display-name address, for example `PulseBoard <no-reply@yourdomain.com>`. Configure the sender domain with your mail provider's SPF/DKIM/DMARC requirements.
 
 ### 2. Validate and deploy
 
@@ -231,7 +233,7 @@ Install dependencies, then run:
 python -m unittest discover -s tests -v
 ```
 
-Tests cover landing/health/readiness, registration, workspace access, CSRF rejection, task create/update validation, invalid control characters, task deletion authorization (including assigned users), project-wide duplicate-title rejection and migration consolidation, socket chat persistence, invite expiry/rotation, revocation of stale Socket.IO sessions. The CI pipeline also checks the initial database migration. GitHub Actions runs compile checks and the test suite on pushes and pull requests.
+Tests cover landing/health/readiness, registration, workspace access, CSRF rejection, task create/update validation, invalid control characters, task deletion authorization (including assigned users), project-wide duplicate-title rejection and migration consolidation, socket chat persistence, invite expiry/rotation, verification confirmation and password-reset token/session invalidation, and revocation of stale Socket.IO sessions. The CI pipeline also checks the initial database migration. GitHub Actions runs compile checks and the test suite on pushes and pull requests.
 
 ## Security and operational checklist before launch
 

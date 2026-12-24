@@ -11,12 +11,10 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       {% if mode == 'register' %}
       <label>Username<input name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" placeholder="e.g. alex_dev" autocomplete="username" required></label>
-      <label>Email<input name="email" type="email" maxlength="160" placeholder="you@example.com" autocomplete="email" required></label>
       <label>Password<input name="password" type="password" minlength="12" maxlength="128" placeholder="At least 12 characters" autocomplete="new-password" required></label>
       {% else %}
-      <label>Username or email<input name="identity" autocomplete="username" placeholder="Your username or email" required></label>
+      <label>Username<input name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocomplete="username" placeholder="Your username" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Your password" required></label>
-      <label class="checkbox-label"><input type="checkbox" name="remember"> Keep me signed in</label>
       {% endif %}
       <button class="button button-primary button-full" type="submit">{{ 'Create account' if mode == 'register' else 'Sign in' }} <span>→</span></button>
     </form>

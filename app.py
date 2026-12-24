@@ -34,7 +34,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_wtf.csrf import CSRFError, CSRFProtect
 from redis import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint, event, func, or_, select
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint, event, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import joinedload
@@ -98,6 +98,28 @@ if IS_PRODUCTION:
     if not TRUST_PROXY:
         missing.append("TRUST_PROXY=1 (only when deployed behind the included Caddy reverse proxy)")
 
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_password = os.getenv("SMTP_PASSWORD", "")
+    mail_from = os.getenv("MAIL_FROM", "").strip()
+    try:
+        smtp_port_value = int(os.getenv("SMTP_PORT", "587"))
+        if not 1 <= smtp_port_value <= 65535:
+            raise ValueError
+    except ValueError:
+        missing.append("SMTP_PORT (1–65535)")
+    if (not smtp_host or any(char.isspace() for char in smtp_host) or "://" in smtp_host or "/" in smtp_host
+            or any(marker in smtp_host.lower() for marker in ("example.", "your-provider", "your-real"))
+            or not smtp_user or any(char.isspace() for char in smtp_user)
+            or any(marker in smtp_user.lower() for marker in ("your-smtp", "your-real", "placeholder"))
+            or not smtp_password or any(marker in smtp_password.lower() for marker in ("replace", "your-real", "placeholder"))):
+        missing.append("SMTP_HOST/SMTP_USER/SMTP_PASSWORD (real provider credentials)")
+    parsed_from = parseaddr(mail_from)[1]
+    if ("@" not in parsed_from or "example." in parsed_from.lower()
+            or "your-real-domain" in parsed_from.lower()):
+        missing.append("MAIL_FROM (verified sender address for your domain)")
+    if os.getenv("SMTP_USE_SSL", "0") not in {"0", "1"}:
+        missing.append("SMTP_USE_SSL (0 or 1)")
 
     if missing:
         raise RuntimeError("Production configuration missing/invalid: " + ", ".join(dict.fromkeys(missing)))
@@ -266,6 +288,7 @@ def generate_join_code() -> str:
 class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(32), unique=True, nullable=False, index=True)
+    # Legacy email columns stay in place for database compatibility; auth never uses them.
     email = db.Column(db.String(160), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
@@ -844,20 +867,16 @@ def register():
         return redirect(url_for("dashboard"))
     if request.method == "POST":
         username = request.form.get("username", "").strip().lower()
-        email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
 
         if not re.fullmatch(r"[a-z0-9_]{3,32}", username):
             flash("Username must be 3–32 characters: lowercase letters, numbers or underscores.", "error")
             return render_template("auth.html", mode="register")
-        if not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,30}", email) or len(email) > 160:
-            flash("Enter a valid email address.", "error")
-            return render_template("auth.html", mode="register")
         if len(password) < 12 or len(password) > 128:
             flash("Use a password between 12 and 128 characters.", "error")
             return render_template("auth.html", mode="register")
 
-        user = User(username=username, email=email, email_verified=True)
+        user = User(username=username, email=email, email_verified=not IS_PRODUCTION)
         user.set_password(password)
         try:
             db.session.add(user)
@@ -888,7 +907,7 @@ def register():
             db.session.commit()
         except IntegrityError:
             db.session.rollback()
-            flash("That username or email is already registered.", "error")
+            flash("That username is already registered.", "error")
             return render_template("auth.html", mode="register")
         except SQLAlchemyError:
             db.session.rollback()
@@ -910,34 +929,30 @@ def login():
     if current_user.is_authenticated:
         return redirect(url_for("dashboard"))
     if request.method == "POST":
-        identity = request.form.get("identity", "").strip()
+        username = request.form.get("username", "").strip().lower()
         password = request.form.get("password", "")
-        if not identity or len(identity) > 160 or len(password) > 128:
-            flash("The username/email or password is incorrect.", "error")
+        if not username or len(username) > 32 or len(password) > 128:
+            flash("The username or password is incorrect.", "error")
             return render_template("auth.html", mode="login")
-        user = db.session.scalar(select(User).where(or_(
-            User.username == identity.lower(), User.email == identity.lower()
-        )))
+        user = db.session.scalar(select(User).where(User.username == username))
         if user and user.is_active and user.check_password(password):
             session.clear()
-            remember = request.form.get("remember") == "on"
-            login_user(user, remember=remember, fresh=True)
-            session.permanent = remember
+            login_user(user, fresh=True)
+            session.permanent = False
             next_url = request.args.get("next", "")
             parsed = urlparse(next_url)
             if (next_url.startswith("/") and not next_url.startswith("//")
                     and "\\" not in next_url and not parsed.netloc and not parsed.scheme):
                 return redirect(next_url)
             return redirect(url_for("dashboard"))
-        flash("The username/email or password is incorrect.", "error")
+        flash("The username or password is incorrect.", "error")
     return render_template("auth.html", mode="login")
 
 
 @app.post("/logout")
 @login_required
 def logout():
-    # This signs out only the current browser session. A password reset, by
-    # contrast, increments token_version and revokes all previously issued sessions.
+    # This signs out the current browser session.
     logout_user()
     session.clear()
     flash("You have signed out.", "success")

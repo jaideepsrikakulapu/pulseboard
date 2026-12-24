@@ -48,6 +48,27 @@ def main() -> None:
     if len({env["SECRET_KEY"], env["POSTGRES_PASSWORD"], env["REDIS_PASSWORD"]}) != 3:
         fail("SECRET_KEY, POSTGRES_PASSWORD and REDIS_PASSWORD must all be different random values.")
 
+    host = env.get("SMTP_HOST", "").strip()
+    user = env.get("SMTP_USER", "").strip()
+    password = env.get("SMTP_PASSWORD", "").strip()
+    sender = parseaddr(env.get("MAIL_FROM", ""))[1]
+    if (not host or any(char.isspace() for char in host) or "://" in host or "/" in host
+            or any(marker in host.lower() for marker in ("example.", "your-provider", "your-real"))
+            or not user or any(char.isspace() for char in user)
+            or any(marker in user.lower() for marker in ("your-smtp", "your-real", "placeholder"))
+            or not password or any(marker in password.lower() for marker in ("replace", "your-real", "placeholder"))):
+        fail("Set real SMTP_HOST, SMTP_USER and SMTP_PASSWORD values.")
+    if (not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", sender)
+            or "example." in sender or "your-real-domain" in sender):
+        fail("MAIL_FROM must be a real sender address authenticated with your mail provider.")
+    try:
+        port = int(env.get("SMTP_PORT", "587"))
+    except ValueError:
+        fail("SMTP_PORT must be a number between 1 and 65535.")
+    if not 1 <= port <= 65535:
+        fail("SMTP_PORT must be between 1 and 65535.")
+    if env.get("SMTP_USE_SSL", "0") not in {"0", "1"}:
+        fail("SMTP_USE_SSL must be 0 or 1.")
 
     print("Production .env validation passed. Secrets were not printed.")
 

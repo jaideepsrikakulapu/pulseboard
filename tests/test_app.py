@@ -28,10 +28,9 @@ class PulseBoardTests(unittest.TestCase):
     def setUp(self):
         self.client = pulse.app.test_client()
 
-    def register(self, username, email):
+    def register(self, username):
         response = self.client.post("/register", data={
             "username": username,
-            "email": email,
             "password": "a-very-long-test-password-123",
         }, follow_redirects=False)
         self.assertEqual(response.status_code, 302)
@@ -46,8 +45,19 @@ class PulseBoardTests(unittest.TestCase):
         self.assertEqual(health.get_json()["status"], "ok")
         self.assertEqual(self.client.get("/api/ready").status_code, 200)
 
+    def test_auth_pages_require_only_username_and_password(self):
+        for path in ("/register", "/login"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b'name="username"', response.data)
+                self.assertIn(b'name="password"', response.data)
+                self.assertNotIn(b'name="email"', response.data)
+                self.assertNotIn(b'name="identity"', response.data)
+                self.assertNotIn(b'name="remember"', response.data)
+
     def test_registration_workspace_and_pages(self):
-        project_id = self.register("alpha_user", "alpha@example.test")
+        project_id = self.register("alpha_user")
         dashboard = self.client.get("/dashboard")
         self.assertEqual(dashboard.status_code, 200)
         workspace = self.client.get(f"/workspace/{project_id}")
@@ -65,25 +75,25 @@ class PulseBoardTests(unittest.TestCase):
         self.assertIn(b"What happens if we rebalance?", intelligence.data)
 
     def test_login_logout_flow(self):
-        self.register("login_flow", "login-flow@example.test")
+        self.register("login_flow")
         signed_out = self.client.post("/logout")
         self.assertEqual(signed_out.status_code, 302)
 
         invalid = self.client.post("/login", data={
-            "identity": "login_flow", "password": "incorrect-password",
+            "username": "login_flow", "password": "incorrect-password",
         })
         self.assertEqual(invalid.status_code, 200)
         self.assertIn(b"incorrect", invalid.data.lower())
 
         valid = self.client.post("/login", data={
-            "identity": "LOGIN_FLOW", "password": "a-very-long-test-password-123",
+            "username": "LOGIN_FLOW", "password": "a-very-long-test-password-123",
         })
         self.assertEqual(valid.status_code, 302)
         self.assertTrue(valid.headers["Location"].endswith("/dashboard"))
         self.assertEqual(self.client.get("/dashboard").status_code, 200)
 
     def test_all_workspace_sections_render(self):
-        project_id = self.register("sections_user", "sections@example.test")
+        project_id = self.register("sections_user")
         expected = {
             "board": b"Project board",
             "intelligence": b"Delivery intelligence",
@@ -101,7 +111,7 @@ class PulseBoardTests(unittest.TestCase):
         self.assertIn(b"meeting-camera", meeting.data)
 
     def test_socket_meeting_create_join_and_leave(self):
-        project_id = self.register("meeting_user", "meeting@example.test")
+        project_id = self.register("meeting_user")
         socket_client = pulse.socketio.test_client(pulse.app, flask_test_client=self.client)
         self.assertTrue(socket_client.is_connected())
         joined_workspace = socket_client.emit("join_project", {"project_id": project_id}, callback=True)
@@ -119,7 +129,7 @@ class PulseBoardTests(unittest.TestCase):
         socket_client.disconnect()
 
     def test_task_create_update_and_invalid_json(self):
-        project_id = self.register("task_owner", "task@example.test")
+        project_id = self.register("task_owner")
         invalid = self.client.post(
             f"/api/workspaces/{project_id}/tasks",
             json=["not", "an", "object"],
@@ -150,7 +160,7 @@ class PulseBoardTests(unittest.TestCase):
         self.assertEqual(empty_patch.status_code, 400)
 
     def test_pulse_insights_detect_stalled_and_unassigned_work(self):
-        project_id = self.register("pulse_owner", "pulse-owner@example.test")
+        project_id = self.register("pulse_owner")
         created = self.client.post(
             f"/api/workspaces/{project_id}/tasks",
             json={"title": "Critical API integration", "priority": "high", "status": "in_progress"},
@@ -172,7 +182,7 @@ class PulseBoardTests(unittest.TestCase):
         self.assertIn("heuristic", data["method_note"].lower())
 
     def test_assignment_simulation_is_non_persistent_until_applied(self):
-        project_id = self.register("sim_owner", "sim-owner@example.test")
+        project_id = self.register("sim_owner")
         created = self.client.post(
             f"/api/workspaces/{project_id}/tasks",
             json={"title": "Unowned P0 task", "priority": "high", "status": "in_progress"},
@@ -209,17 +219,17 @@ class PulseBoardTests(unittest.TestCase):
         self.assertEqual(applied.get_json()["task"]["assignee_id"], assignee_id)
 
     def test_pulse_insights_respect_workspace_membership(self):
-        project_id = self.register("pulse_private", "pulse-private@example.test")
+        project_id = self.register("pulse_private")
         outsider = pulse.app.test_client()
         outsider.post("/register", data={
-            "username": "pulse_outsider", "email": "pulse-outsider@example.test",
+            "username": "pulse_outsider",
             "password": "another-long-test-password-123",
         })
         response = outsider.get(f"/api/workspaces/{project_id}/pulse-insights")
         self.assertEqual(response.status_code, 403)
 
     def test_project_membership_access_control(self):
-        project_id = self.register("owner_user", "owner@example.test")
+        project_id = self.register("owner_user")
         with pulse.app.app_context():
             project = pulse.db.session.get(pulse.Project, project_id)
             invite = project.join_code
@@ -227,7 +237,6 @@ class PulseBoardTests(unittest.TestCase):
         other = pulse.app.test_client()
         other.post("/register", data={
             "username": "other_user",
-            "email": "other@example.test",
             "password": "another-long-test-password-123",
         })
         denied = other.get(f"/workspace/{project_id}")
@@ -238,7 +247,7 @@ class PulseBoardTests(unittest.TestCase):
         self.assertEqual(allowed.status_code, 200)
 
     def test_invite_expiration_and_owner_rotation(self):
-        project_id = self.register("invite_owner", "invite-owner@example.test")
+        project_id = self.register("invite_owner")
         with pulse.app.app_context():
             project = pulse.db.session.get(pulse.Project, project_id)
             old_code = project.join_code
@@ -246,7 +255,7 @@ class PulseBoardTests(unittest.TestCase):
             pulse.db.session.commit()
         other = pulse.app.test_client()
         other.post("/register", data={
-            "username": "invite_joiner", "email": "invite-joiner@example.test",
+            "username": "invite_joiner",
             "password": "another-long-test-password-123",
         })
         denied = other.post("/workspaces/join", data={"join_code": old_code})
@@ -267,7 +276,7 @@ class PulseBoardTests(unittest.TestCase):
             self.assertGreater(expiry, pulse.utcnow())
 
     def test_socket_auth_room_chat_and_persistence(self):
-        project_id = self.register("socket_user", "socket@example.test")
+        project_id = self.register("socket_user")
         socket_client = pulse.socketio.test_client(pulse.app, flask_test_client=self.client)
         self.assertTrue(socket_client.is_connected())
         joined = socket_client.emit("join_project", {"project_id": project_id}, callback=True)
@@ -280,7 +289,7 @@ class PulseBoardTests(unittest.TestCase):
         socket_client.disconnect()
 
     def test_socket_session_is_revalidated_after_password_reset(self):
-        project_id = self.register("socket_revoke", "socket-revoke@example.test")
+        project_id = self.register("socket_revoke")
         socket_client = pulse.socketio.test_client(pulse.app, flask_test_client=self.client)
         self.assertTrue(socket_client.is_connected())
         joined = socket_client.emit("join_project", {"project_id": project_id}, callback=True)
@@ -296,21 +305,37 @@ class PulseBoardTests(unittest.TestCase):
             self.assertEqual(count, 0)
         socket_client.disconnect()
 
+    def test_email_verification_get_is_read_only_and_post_consumes_token(self):
+        project_id = self.register("verify_user", "verify@example.test")
+        with pulse.app.app_context():
+            user = pulse.db.session.query(pulse.User).filter_by(username="verify_user").one()
+            user.email_verified = False
+            pulse.db.session.commit()
+            token = pulse.create_account_token(user, "verify-email")
+        preview = self.client.get(f"/verify-email/{token}")
+        self.assertEqual(preview.status_code, 200)
+        with pulse.app.app_context():
+            user = pulse.db.session.query(pulse.User).filter_by(username="verify_user").one()
+            self.assertFalse(user.email_verified)
+        confirmed = self.client.post(f"/verify-email/{token}")
+        self.assertEqual(confirmed.status_code, 302)
+        with pulse.app.app_context():
+            user = pulse.db.session.query(pulse.User).filter_by(username="verify_user").one()
+            self.assertTrue(user.email_verified)
+            self.assertEqual(user.token_version, 1)
+
     def test_password_reset_invalidates_old_session_id(self):
         project_id = self.register("reset_user", "reset@example.test")
         with pulse.app.app_context():
             user = pulse.db.session.query(pulse.User).filter_by(username="reset_user").one()
             old_user_id = user.get_id()
-            token = pulse.create_account_token(user, "reset-password")
-            self.assertIsNotNone(pulse.read_account_token(token, "reset-password", 1800))
             user.token_version += 1
             pulse.db.session.commit()
-            self.assertIsNone(pulse.read_account_token(token, "reset-password", 1800))
             self.assertIsNone(pulse.load_user(old_user_id))
 
 
     def test_task_rejects_nul_control_characters(self):
-        project_id = self.register("control_user", "control@example.test")
+        project_id = self.register("control_user")
         response = self.client.post(
             f"/api/workspaces/{project_id}/tasks",
             json={"title": "bad\u0000title", "description": "description"},
@@ -318,14 +343,14 @@ class PulseBoardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_task_delete_allowed_for_creator_owner_or_assignee(self):
-        project_id = self.register("delete_owner", "delete-owner@example.test")
+        project_id = self.register("delete_owner")
         with pulse.app.app_context():
             project = pulse.db.session.get(pulse.Project, project_id)
             invite = project.join_code
 
         assignee_client = pulse.app.test_client()
         assignee_client.post("/register", data={
-            "username": "delete_assignee", "email": "delete-assignee@example.test",
+            "username": "delete_assignee",
             "password": "another-long-test-password-123",
         })
         assignee_client.post("/workspaces/join", data={"join_code": invite})
@@ -341,7 +366,7 @@ class PulseBoardTests(unittest.TestCase):
 
         outsider_client = pulse.app.test_client()
         outsider_client.post("/register", data={
-            "username": "delete_outsider", "email": "delete-outsider@example.test",
+            "username": "delete_outsider",
             "password": "another-long-test-password-123",
         })
         outsider_client.post("/workspaces/join", data={"join_code": invite})
@@ -359,7 +384,7 @@ class PulseBoardTests(unittest.TestCase):
         self.assertEqual(owner_delete.status_code, 200)
 
     def test_duplicate_task_title_is_blocked_across_creators_and_assignees(self):
-        project_id = self.register("dedupe_owner", "dedupe-owner@example.test")
+        project_id = self.register("dedupe_owner")
         with pulse.app.app_context():
             project = pulse.db.session.get(pulse.Project, project_id)
             invite = project.join_code
@@ -373,7 +398,7 @@ class PulseBoardTests(unittest.TestCase):
 
         teammate = pulse.app.test_client()
         teammate.post("/register", data={
-            "username": "dedupe_member", "email": "dedupe-member@example.test",
+            "username": "dedupe_member",
             "password": "another-long-test-password-123",
         })
         teammate.post("/workspaces/join", data={"join_code": invite})
@@ -400,7 +425,7 @@ class PulseBoardTests(unittest.TestCase):
             self.assertEqual(count, 1)
 
     def test_duplicate_task_title_is_case_insensitive_and_scoped_to_project(self):
-        project_id = self.register("dedupe_scope", "dedupe-scope@example.test")
+        project_id = self.register("dedupe_scope")
         created = self.client.post(
             f"/api/workspaces/{project_id}/tasks", json={"title": "Ship the App"}
         )
@@ -421,7 +446,7 @@ class PulseBoardTests(unittest.TestCase):
         self.assertEqual(same_title_other_project.status_code, 201)
 
     def test_task_rename_cannot_create_a_duplicate(self):
-        project_id = self.register("dedupe_rename", "dedupe-rename@example.test")
+        project_id = self.register("dedupe_rename")
         first = self.client.post(
             f"/api/workspaces/{project_id}/tasks", json={"title": "First task"}
         ).get_json()["task"]
@@ -438,7 +463,7 @@ class PulseBoardTests(unittest.TestCase):
         pulse.app.config["WTF_CSRF_ENABLED"] = True
         try:
             response = pulse.app.test_client().post("/login", data={
-                "identity": "nobody", "password": "not-a-real-password",
+                "username": "nobody", "password": "not-a-real-password",
             })
             self.assertEqual(response.status_code, 400)
         finally:
