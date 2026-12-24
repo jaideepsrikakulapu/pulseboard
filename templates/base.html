@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% block title %}PulseBoard{% endblock %} · PulseBoard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body data-user-id="{{ current_user.id if current_user.is_authenticated else 0 }}">
+<div class="ambient ambient-a"></div><div class="ambient ambient-b"></div>
+<header class="topbar">
+  <a class="brand" href="{{ url_for('dashboard') if current_user.is_authenticated else url_for('index') }}">
+    <span class="brand-mark">P</span><span>PULSE<span class="brand-accent">BOARD</span></span>
+  </a>
+  {% if current_user.is_authenticated %}
+  <nav class="top-nav">
+    <a href="{{ url_for('dashboard') }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}">Workspace</a>
+    <span class="nav-divider"></span>
+    <span class="user-chip"><span class="avatar">{{ current_user.username[:1]|upper }}</span>{{ current_user.username }}</span>
+    <form method="post" action="{{ url_for('logout') }}" class="logout-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="button button-quiet button-small" type="submit">Sign out</button>
+    </form>
+  </nav>
+  {% else %}
+  <nav class="top-nav"><a href="{{ url_for('login') }}">Sign in</a><a class="button button-primary button-small" href="{{ url_for('register') }}">Create workspace</a></nav>
+  {% endif %}
+</header>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% if messages %}
+<div class="flash-stack">
+  {% for category, message in messages %}
+  <div class="flash flash-{{ category }}">{{ message }}</div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endwith %}
+
+{% block content %}{% endblock %}
+<div id="toast-region" class="toast-region" aria-live="polite"></div>
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

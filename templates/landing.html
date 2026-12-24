@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Real-time teamwork{% endblock %}
+{% block content %}
+<main class="landing">
+  <section class="landing-hero content-width">
+    <div class="hero-copy">
+      <div class="eyebrow"><span class="pulse-dot"></span> REAL-TIME ENGINEERING WORKSPACE</div>
+      <h1>Build together.<br><span class="gradient-text">Move in sync.</span></h1>
+      <p class="hero-lede">PulseBoard brings projects, tasks, team chat and live presence into one collaborative workspace. Every change travels instantly. Every decision stays connected.</p>
+      <div class="hero-actions">
+        <a class="button button-primary button-large" href="{{ url_for('register') }}">Launch your workspace <span>↗</span></a>
+        <a class="button button-outline button-large" href="{{ url_for('login') }}">Sign in</a>
+      </div>
+      <div class="hero-proof"><span>● Live collaboration</span><span>● Persistent data</span><span>● REST + WebSocket API</span></div>
+    </div>
+    <div class="hero-visual">
+      <div class="visual-glow"></div>
+      <div class="preview-window">
+        <div class="preview-top"><div class="window-dots"><i></i><i></i><i></i></div><span>PRODUCT / SPRINT 08</span><span class="live-label"><i></i> LIVE</span></div>
+        <div class="preview-body">
+          <div class="preview-heading"><div><small>PROJECT BOARD</small><h3>Website launch</h3></div><div class="avatar-stack"><b>J</b><b>A</b><b>M</b><b>+2</b></div></div>
+          <div class="preview-columns">
+            <div class="preview-col"><small>BACKLOG <b>02</b></small><article><i class="priority p-high"></i><strong>Define user journey</strong><span>Design · 2d</span></article><article><i class="priority p-low"></i><strong>Prepare content</strong><span>Marketing · 1d</span></article></div>
+            <div class="preview-col"><small>IN PROGRESS <b>01</b></small><article class="preview-active"><i class="priority p-medium"></i><strong>Build dashboard UI</strong><span>Engineering · now</span><div class="mini-progress"><i></i></div></article></div>
+            <div class="preview-col"><small>DONE <b>02</b></small><article><i class="priority p-low"></i><strong>Project setup</strong><span>Completed</span></article><article><i class="priority p-low"></i><strong>Team kickoff</strong><span>Completed</span></article></div>
+          </div>
+          <div class="preview-event"><span class="event-check">✓</span><span><b>Alex</b> moved <b>Build dashboard UI</b> to In progress</span><small>just now</small></div>
+        </div>
+      </div>
+      <div class="floating-note note-top"><span class="note-icon">↗</span><div><b>Instant updates</b><small>Across connected sessions</small></div></div>
+      <div class="floating-note note-bottom"><span class="note-live"></span><div><b>Team online</b><small>Presence updates live</small></div></div>
+    </div>
+  </section>
+
+  <section class="feature-strip content-width">
+    <div><b>01</b><span>Shared Kanban board</span></div><div><b>02</b><span>Live team chat</span></div><div><b>03</b><span>Online presence</span></div><div><b>04</b><span>Persistent activity feed</span></div>
+  </section>
+
+  <section class="landing-bottom content-width">
+    <div><div class="eyebrow">DESIGNED TO DEMONSTRATE REAL ENGINEERING</div><h2>Not just a dashboard.<br><span class="gradient-text">A working collaboration system.</span></h2></div>
+    <div class="bottom-copy"><p>Register two users, join the same workspace, open two browser sessions and move a card. The other session receives the change through a WebSocket event without refreshing.</p><a class="text-link" href="{{ url_for('register') }}">Try the live workspace <span>→</span></a></div>
+  </section>
+</main>
+{% endblock %}

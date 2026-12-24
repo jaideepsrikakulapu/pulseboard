@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Create account' if mode == 'register' else 'Sign in' }}{% endblock %}
+{% block content %}
+<main class="auth-page">
+  <section class="auth-card">
+    <div class="auth-symbol">P</div>
+    <div class="eyebrow">{{ 'START COLLABORATING' if mode == 'register' else 'WELCOME BACK' }}</div>
+    <h1>{{ 'Create your account' if mode == 'register' else 'Sign in to PulseBoard' }}</h1>
+    <p class="muted">{{ 'Your first workspace and starter board will be created automatically.' if mode == 'register' else 'Pick up where your team left off.' }}</p>
+    <form method="post" class="stack-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if mode == 'register' %}
+      <label>Username<input name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" placeholder="e.g. alex_dev" autocomplete="username" required></label>
+      <label>Email<input name="email" type="email" maxlength="160" placeholder="you@example.com" autocomplete="email" required></label>
+      <label>Password<input name="password" type="password" minlength="12" maxlength="128" placeholder="At least 12 characters" autocomplete="new-password" required></label>
+      {% else %}
+      <label>Username or email<input name="identity" autocomplete="username" placeholder="Your username or email" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Your password" required></label>
+      <label class="checkbox-label"><input type="checkbox" name="remember"> Keep me signed in</label>
+      {% endif %}
+      <button class="button button-primary button-full" type="submit">{{ 'Create account' if mode == 'register' else 'Sign in' }} <span>→</span></button>
+    </form>
+    {% if mode == 'login' %}
+    <div class="auth-switch"><a href="{{ url_for('forgot_password') }}">Forgot password?</a></div>
+    <form method="post" action="{{ url_for('resend_verification') }}" class="resend-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Need a new verification email?<input name="identity" placeholder="Username or email" required></label>
+      <button class="button button-outline button-full" type="submit">Resend verification</button>
+    </form>
+    {% endif %}
+    <div class="auth-switch">{% if mode == 'register' %}Already have an account? <a href="{{ url_for('login') }}">Sign in</a>{% else %}New to PulseBoard? <a href="{{ url_for('register') }}">Create an account</a>{% endif %}</div>
+  </section>
+</main>
+{% endblock %}

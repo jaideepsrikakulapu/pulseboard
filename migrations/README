@@ -1,0 +1,1 @@
+PulseBoard database migrations. Run `flask --app app db upgrade` before starting the production server.
