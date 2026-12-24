@@ -296,25 +296,6 @@ class PulseBoardTests(unittest.TestCase):
             self.assertEqual(count, 0)
         socket_client.disconnect()
 
-    def test_email_verification_get_is_read_only_and_post_consumes_token(self):
-        project_id = self.register("verify_user", "verify@example.test")
-        with pulse.app.app_context():
-            user = pulse.db.session.query(pulse.User).filter_by(username="verify_user").one()
-            user.email_verified = False
-            pulse.db.session.commit()
-            token = pulse.create_account_token(user, "verify-email")
-        preview = self.client.get(f"/verify-email/{token}")
-        self.assertEqual(preview.status_code, 200)
-        with pulse.app.app_context():
-            user = pulse.db.session.query(pulse.User).filter_by(username="verify_user").one()
-            self.assertFalse(user.email_verified)
-        confirmed = self.client.post(f"/verify-email/{token}")
-        self.assertEqual(confirmed.status_code, 302)
-        with pulse.app.app_context():
-            user = pulse.db.session.query(pulse.User).filter_by(username="verify_user").one()
-            self.assertTrue(user.email_verified)
-            self.assertEqual(user.token_version, 1)
-
     def test_password_reset_invalidates_old_session_id(self):
         project_id = self.register("reset_user", "reset@example.test")
         with pulse.app.app_context():

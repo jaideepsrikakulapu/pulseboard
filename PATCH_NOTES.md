@@ -20,7 +20,8 @@ This release is a reviewed, source-only deployment package for the uploaded Puls
 
 ## Product features included
 
-- Registration, sign-in/out, email verification and password-reset flows.
+- Username/email + password registration and sign-in/out without SMTP or email verification.
+- Removed SMTP configuration, mail delivery code, email-verification routes, and email-based password-reset routes/templates. Existing username/password authentication remains enabled. Password recovery must be handled through an administrator-controlled process because no email provider is configured.
 - Workspace membership and expiring, rotatable invite codes.
 - Kanban tasks with assignment, priority, status and activity timeline.
 - Real-time updates, persisted team chat, typing indicators and online presence.
@@ -39,11 +40,11 @@ This release is a reviewed, source-only deployment package for the uploaded Puls
 - Shell syntax checks and YAML parsing for the Compose and CI files: passed.
 - Production environment validator: passed with temporary synthetic values; no real credentials were used.
 
-A Docker image build, live PostgreSQL/Redis deployment, external SMTP delivery, browser-based WebRTC/TURN behavior, HTTPS issuance, production load test and backup-restore drill could not be run in this environment. The CI workflow now includes a Docker build so it can be verified in a Docker-enabled runner.
+A Docker image build, live PostgreSQL/Redis deployment, browser-based WebRTC/TURN behavior, HTTPS issuance, production load test and backup-restore drill could not be run in this environment. The CI workflow now includes a Docker build so it can be verified in a Docker-enabled runner.
 
 ## Required before public launch
 
-- Set unique production secrets and real PostgreSQL, Redis, SMTP, domain and HTTPS values in a private `.env` or secret manager.
+- Set unique production secrets and real PostgreSQL, Redis, domain and HTTPS values in a private `.env` or secret manager.
 - Use valid DNS and allow inbound TCP 80/443 at the VM/network firewall; never expose PostgreSQL, Redis or the app port publicly.
 - Configure a TURN provider for reliable WebRTC across restrictive networks. Use short-lived, scoped TURN credentials.
-- Verify transactional email delivery, test HTTPS sign-in and password recovery, perform a database backup and restore drill, and complete the README's monitoring/security/load-test checklist.
+- Test HTTPS registration and username/password sign-in, perform a database backup and restore drill, and complete the README's monitoring/security/load-test checklist.

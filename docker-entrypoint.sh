@@ -6,7 +6,7 @@ flask --app app db upgrade
 
 # Flask-SocketIO's threaded Gunicorn deployment uses one worker per instance.
 # Deliberately omit the request URI from access logs: account-action tokens are
-# carried in verification/reset URL paths and must not be written to logs.
+# carried in URL paths and must not be written to logs.
 exec gunicorn \
   --worker-class gthread \
   --workers 1 \

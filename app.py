@@ -13,13 +13,8 @@ import re
 import secrets
 from dotenv import load_dotenv
 import threading
-import json
-import os
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 import time
 import unicodedata
-from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -47,7 +42,6 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 load_dotenv(Path(__file__).with_name(".env"))
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -104,13 +98,7 @@ if IS_PRODUCTION:
     if not TRUST_PROXY:
         missing.append("TRUST_PROXY=1 (only when deployed behind the included Caddy reverse proxy)")
 
-    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
-    mail_from = os.getenv("MAIL_FROM", "").strip()
-    if not resend_api_key:
-        missing.append("RESEND_API_KEY")
-    parsed_from = parseaddr(mail_from)[1]
-    if "@" not in parsed_from:
-        missing.append("MAIL_FROM (valid sender address)")
+
     if missing:
         raise RuntimeError("Production configuration missing/invalid: " + ", ".join(dict.fromkeys(missing)))
 else:
@@ -206,8 +194,6 @@ STATUS_LABELS = {
     "done": "Done",
 }
 PRESENCE_TTL_SECONDS = 180
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
-MAIL_FROM = os.getenv("MAIL_FROM", "")
 presence_lock = threading.RLock()
 local_presence: dict[str, dict] = {}
 local_rate_windows: dict[str, list[float]] = {}
@@ -272,68 +258,6 @@ def generate_join_code() -> str:
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return "".join(secrets.choice(alphabet) for _ in range(12))
 
-
-def token_serializer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="pulseboard-account-actions")
-
-
-def create_account_token(user: User, purpose: str) -> str:
-    return token_serializer().dumps({
-        "user_id": user.id, "email": user.email,
-        "purpose": purpose, "token_version": user.token_version,
-    })
-
-
-def read_account_token(token: str, purpose: str, max_age: int):
-    try:
-        payload = token_serializer().loads(token, max_age=max_age)
-    except (BadSignature, SignatureExpired):
-        return None
-    if not isinstance(payload, dict) or payload.get("purpose") != purpose:
-        return None
-    user_id = payload.get("user_id")
-    token_version = payload.get("token_version")
-    if (isinstance(user_id, bool) or not isinstance(user_id, int)
-            or isinstance(token_version, bool) or not isinstance(token_version, int)):
-        return None
-    user = db.session.get(User, user_id)
-    if (user is None or user.email != payload.get("email")
-            or user.token_version != token_version or not user.is_active):
-        return None
-    return user
-
-
-def send_account_email(recipient: str, subject: str, body: str) -> bool:
-    """Send transactional mail through Resend's HTTPS API."""
-    if not all((RESEND_API_KEY, MAIL_FROM)):
-        app.logger.error("Transactional email attempted without Resend configuration")
-        return False
-
-    payload = json.dumps({
-        "from": MAIL_FROM,
-        "to": [recipient],
-        "subject": subject,
-        "text": body,
-    }).encode("utf-8")
-    req = Request(
-        "https://api.resend.com/emails",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {RESEND_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-
-    try:
-        with urlopen(req, timeout=15) as response:
-            return 200 <= response.status < 300
-    except HTTPError as exc:
-        app.logger.error("Resend rejected email: HTTP %s", exc.code)
-        return False
-    except URLError:
-        app.logger.exception("Could not reach Resend email API")
-        return False
 
 # ================================================================
 # DATABASE MODELS
@@ -721,7 +645,6 @@ def socket_user_session_is_current() -> bool:
         User.id == user_id,
         User.token_version == token_version,
         User.is_active_account.is_(True),
-        User.email_verified.is_(True) if IS_PRODUCTION else True,
     ).limit(1)) is not None
 
 
@@ -751,7 +674,7 @@ def require_task_permission(task: Task) -> None:
 
 
 def find_duplicate_task(project_id: int, title: str, *, exclude_task_id: int | None = None):
-    """Find and lock the existing task with the same normalized workspace title."""
+    """Find the existing task with the same normalized title in one workspace."""
     key = task_title_key(title)
     statement = select(Task).where(
         Task.project_id == project_id,
@@ -759,61 +682,16 @@ def find_duplicate_task(project_id: int, title: str, *, exclude_task_id: int | N
     ).order_by(Task.id.asc())
     if exclude_task_id is not None:
         statement = statement.where(Task.id != exclude_task_id)
-    # PostgreSQL locks the matching row so simultaneous replacements serialize.
-    # SQLite ignores FOR UPDATE; its unique index remains the final guard.
-    return db.session.scalar(statement.with_for_update().limit(1))
+    return db.session.scalar(statement.limit(1))
 
 
-def create_task_replacing_duplicate(
-    project_id: int,
-    *,
-    title: str,
-    description: str,
-    priority: str,
-    status: str,
-    assignee_id: int | None,
-):
-    """Atomically replace a same-title task, then create the newly submitted task.
-
-    The parent workspace row is locked on databases that support row-level locks.
-    Deleting and flushing the old task before inserting the new one preserves the
-    database's unique (workspace, normalized title) index without returning a
-    duplicate warning to the client.
-    """
-    db.session.execute(
-        select(Project.id).where(Project.id == project_id).with_for_update()
-    ).scalar_one()
-
-    previous = find_duplicate_task(project_id, title)
-    replaced_id = previous.id if previous else None
-    replaced_title = previous.title if previous else None
-
-    if previous is not None:
-        db.session.delete(previous)
-        db.session.flush()
-
-    task = Task(
-        project_id=project_id,
-        title=title,
-        description=description,
-        priority=priority,
-        status=status,
-        creator_id=current_user.id,
-        assignee_id=assignee_id,
-    )
-    db.session.add(task)
-    db.session.flush()
-
-    if replaced_title is not None:
-        activity_message = (
-            f'{current_user.username} replaced the previous “{replaced_title}” task '
-            f'with a new task.'
-        )
-    else:
-        activity_message = f'{current_user.username} created “{title}”.'
-    activity = add_activity_record(project_id, activity_message, current_user.id)
-    db.session.commit()
-    return task, activity, replaced_id
+def duplicate_task_response(existing: Task):
+    """Return a stable API conflict response without changing the existing task."""
+    return jsonify({
+        "error": f'A task named “{existing.title}” already exists in this workspace. Open the existing task or edit it instead of creating a duplicate.',
+        "duplicate": True,
+        "task": existing.to_dict(),
+    }), 409
 
 
 def add_activity_record(project_id: int, message: str, user_id: int | None):
@@ -979,7 +857,7 @@ def register():
             flash("Use a password between 12 and 128 characters.", "error")
             return render_template("auth.html", mode="register")
 
-        user = User(username=username, email=email, email_verified=not IS_PRODUCTION)
+        user = User(username=username, email=email, email_verified=True)
         user.set_password(password)
         try:
             db.session.add(user)
@@ -1018,19 +896,6 @@ def register():
             flash("We could not create your account. Please try again.", "error")
             return render_template("auth.html", mode="register"), 503
 
-        if IS_PRODUCTION:
-            token = create_account_token(user, "verify-email")
-            verify_url = url_for("verify_email", token=token, _external=True)
-            delivered = send_account_email(
-                user.email,
-                "Verify your PulseBoard email",
-                f"Hello {user.username},\n\nVerify your email to activate your PulseBoard account: {verify_url}\n\nThis link expires in 60 minutes. If you did not create this account, ignore this email."
-            )
-            if not delivered:
-                flash("Your account was created, but verification email delivery failed. Contact the administrator.", "error")
-            else:
-                flash("Your account was created. Check your email to verify it before signing in.", "success")
-            return redirect(url_for("login"))
         session.clear()
         login_user(user, fresh=True)
         session.permanent = True
@@ -1054,9 +919,6 @@ def login():
             User.username == identity.lower(), User.email == identity.lower()
         )))
         if user and user.is_active and user.check_password(password):
-            if not user.email_verified:
-                flash("Please verify your email before signing in. You can request a new verification email below.", "error")
-                return render_template("auth.html", mode="login")
             session.clear()
             remember = request.form.get("remember") == "on"
             login_user(user, remember=remember, fresh=True)
@@ -1069,100 +931,6 @@ def login():
             return redirect(url_for("dashboard"))
         flash("The username/email or password is incorrect.", "error")
     return render_template("auth.html", mode="login")
-
-
-@app.route("/verify-email/<token>", methods=["GET", "POST"])
-@limiter.limit("20 per hour")
-def verify_email(token):
-    # GET only displays the confirmation form. Email security scanners commonly
-    # pre-fetch links; account state changes only after the user's CSRF-protected POST.
-    user = read_account_token(token, "verify-email", 3600)
-    if user is None:
-        flash("That verification link is invalid or expired. Request a new one.", "error")
-        return redirect(url_for("login"))
-    if request.method == "POST":
-        expected_version = user.token_version
-        locked_user = db.session.scalar(
-            select(User).where(User.id == user.id).with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        if locked_user is None or locked_user.token_version != expected_version:
-            flash("That verification link has already been used or is expired.", "error")
-            return redirect(url_for("login"))
-        locked_user.email_verified = True
-        locked_user.token_version += 1  # consume the verification token
-        db.session.commit()
-        flash("Email verified. You can now sign in.", "success")
-        return redirect(url_for("login"))
-    response = render_template("verify_email.html", token=token, username=user.username)
-    return response
-
-
-@app.post("/resend-verification")
-@limiter.limit("3 per hour")
-def resend_verification():
-    identity = request.form.get("identity", "").strip().lower()
-    if len(identity) > 160:
-        identity = ""
-    user = db.session.scalar(select(User).where(or_(User.email == identity, User.username == identity)))
-    # Keep the response generic to avoid account enumeration.
-    if user and not user.email_verified:
-        token = create_account_token(user, "verify-email")
-        verify_url = url_for("verify_email", token=token, _external=True)
-        send_account_email(user.email, "Verify your PulseBoard email",
-                           f"Verify your account: {verify_url}\nThis link expires in 60 minutes.")
-    flash("If an unverified account matches that detail, verification instructions will be sent when delivery is available.", "success")
-    return redirect(url_for("login"))
-
-
-@app.route("/forgot-password", methods=["GET", "POST"])
-@limiter.limit("5 per hour", methods=["POST"])
-def forgot_password():
-    if request.method == "POST":
-        email = request.form.get("email", "").strip().lower()
-        user = db.session.scalar(select(User).where(User.email == email))
-        if user and user.email_verified:
-            token = create_account_token(user, "reset-password")
-            reset_url = url_for("reset_password", token=token, _external=True)
-            send_account_email(user.email, "Reset your PulseBoard password",
-                               f"Reset your password using this one-time link: {reset_url}\nThis link expires in 30 minutes. If you did not request this, ignore this email.")
-        flash("If a verified account matches that email, password-reset instructions will be sent.", "success")
-        return redirect(url_for("login"))
-    return render_template("forgot_password.html")
-
-
-@app.route("/reset-password/<token>", methods=["GET", "POST"])
-@limiter.limit("10 per hour", methods=["POST"])
-def reset_password(token):
-    user = read_account_token(token, "reset-password", 1800)
-    if user is None or not user.email_verified:
-        flash("That password-reset link is invalid or expired.", "error")
-        return redirect(url_for("forgot_password"))
-    if request.method == "POST":
-        password = request.form.get("password", "")
-        confirmation = request.form.get("confirm_password", "")
-        if len(password) < 12 or len(password) > 128:
-            flash("Use a password between 12 and 128 characters.", "error")
-        elif password != confirmation:
-            flash("The passwords do not match.", "error")
-        else:
-            expected_version = user.token_version
-            locked_user = db.session.scalar(
-                select(User).where(User.id == user.id).with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            if locked_user is None or locked_user.token_version != expected_version:
-                flash("That password-reset link has already been used. Request a new one.", "error")
-                return redirect(url_for("forgot_password"))
-            locked_user.set_password(password)
-            locked_user.token_version += 1
-            db.session.commit()
-            # Revoke any currently open Socket.IO sessions as well as browser cookies.
-            socketio.emit("force_logout", {"message": "Your password was changed. Sign in again."},
-                          to=user_room(locked_user.id))
-            flash("Your password has been changed. Sign in with your new password.", "success")
-            return redirect(url_for("login"))
-    return render_template("reset_password.html")
 
 
 @app.post("/logout")
@@ -1524,35 +1292,45 @@ def api_tasks(project_id):
         if not is_project_member(project_id, assignee_id):
             return jsonify({"error": "Assignee must be a workspace member."}), 400
 
-    # A repeated title silently replaces the previous task in this workspace.
-    # The replacement is atomic: the previous row is deleted and flushed before
-    # the new row is inserted, while the unique index prevents duplicate races.
-    replaced_task_id = None
+    # Duplicate detection is project-wide and deliberately ignores creator and
+    # assignee. A different teammate cannot bypass it by assigning the duplicate
+    # to another person. The unique index below is the final concurrency guard.
+    existing_task = find_duplicate_task(project_id, title)
+    if existing_task is not None:
+        return duplicate_task_response(existing_task)
+
+    task = Task(
+        project_id=project_id,
+        title=title,
+        description=description,
+        priority=priority,
+        status=status,
+        creator_id=current_user.id,
+        assignee_id=assignee_id,
+    )
+
+    # One normalized title is allowed per project, regardless of its creator
+    # or assignee. The existing task is never silently overwritten.
     try:
-        for attempt in range(2):
-            try:
-                task, activity, replaced_task_id = create_task_replacing_duplicate(
-                    project_id,
-                    title=title,
-                    description=description,
-                    priority=priority,
-                    status=status,
-                    assignee_id=assignee_id,
-                )
-                break
-            except IntegrityError:
-                db.session.rollback()
-                # If another request won the race, retry once and replace its row.
-                competing_task = find_duplicate_task(project_id, title) if attempt == 0 else None
-                db.session.rollback()
-                if competing_task is None:
-                    raise
-        else:
-            raise IntegrityError("Duplicate task replacement retry limit reached", None, None)
+        db.session.add(task)
+        db.session.flush()
+
+        activity = add_activity_record(
+            project_id,
+            f"{current_user.username} created “{title}”.",
+            current_user.id,
+        )
+        db.session.commit()
+
     except IntegrityError:
         db.session.rollback()
+        # Two users may submit the same title at the same time. The unique
+        # project/title index chooses one winner; the losing request gets 409.
+        existing_task = find_duplicate_task(project_id, title)
+        if existing_task is not None:
+            return duplicate_task_response(existing_task)
         app.logger.exception("Task creation hit an unexpected integrity error")
-        return jsonify({"error": "Could not replace the previous task and create the new task."}), 409
+        return jsonify({"error": "Could not create task because of a data conflict."}), 409
     except SQLAlchemyError:
         db.session.rollback()
         app.logger.exception("Task creation failed")
@@ -1560,8 +1338,6 @@ def api_tasks(project_id):
 
     task_payload = task.to_dict()
     activity_payload = activity.to_dict()
-    if replaced_task_id is not None:
-        socketio.emit("task_deleted", {"id": replaced_task_id}, to=project_room(project_id))
     socketio.emit("task_created", task_payload, to=project_room(project_id))
     socketio.emit("activity_new", activity_payload, to=project_room(project_id))
     return jsonify({"task": task_payload}), 201
@@ -1585,27 +1361,16 @@ def api_update_task(task_id):
     if "description" in data and not isinstance(data["description"], str):
         return jsonify({"error": "Task description must be text."}), 400
 
-    # Serialize title changes for this workspace where row-level locks are available.
-    db.session.execute(
-        select(Project.id).where(Project.id == task.project_id).with_for_update()
-    ).scalar_one()
-
-    # A rename to an already-used title replaces that previous task automatically.
-    duplicate_to_replace = None
-    replaced_duplicate_id = None
-    replaced_duplicate_title = None
+    # Validate a proposed rename before mutating any other task fields.
     if "title" in data:
         proposed_title = data["title"].strip()
         if not proposed_title or len(proposed_title) > 140 or has_unsupported_controls(proposed_title):
             return jsonify({"error": "Task title is required, must be valid text and at most 140 characters."}), 400
-        duplicate_to_replace = find_duplicate_task(
+        existing_task = find_duplicate_task(
             task.project_id, proposed_title, exclude_task_id=task.id
         )
-        if duplicate_to_replace is not None:
-            replaced_duplicate_id = duplicate_to_replace.id
-            replaced_duplicate_title = duplicate_to_replace.title
-            db.session.delete(duplicate_to_replace)
-            db.session.flush()
+        if existing_task is not None:
+            return duplicate_task_response(existing_task)
 
     changes = []
 
@@ -1660,26 +1425,21 @@ def api_update_task(task_id):
     activity = None
     try:
         if changes:
-            if replaced_duplicate_title is not None:
-                activity_message = (
-                    f'{current_user.username} replaced the previous “{replaced_duplicate_title}” '
-                    f'task while updating “{task.title}”.'
-                )
-            else:
-                activity_message = f"{current_user.username} {changes[0]}."
-            activity = add_activity_record(task.project_id, activity_message, current_user.id)
+            activity = add_activity_record(task.project_id, f"{current_user.username} {changes[0]}.", current_user.id)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
+        if "title" in data:
+            existing_task = find_duplicate_task(task.project_id, data["title"].strip(), exclude_task_id=task_id)
+            if existing_task is not None:
+                return duplicate_task_response(existing_task)
         app.logger.exception("Task update hit an unexpected integrity error")
-        return jsonify({"error": "Could not update the task."}), 409
+        return jsonify({"error": "Could not update task because of a data conflict."}), 409
     except SQLAlchemyError:
         db.session.rollback()
         app.logger.exception("Task update failed")
         return jsonify({"error": "Could not update task."}), 503
     payload = task.to_dict()
-    if replaced_duplicate_id is not None:
-        socketio.emit("task_deleted", {"id": replaced_duplicate_id}, to=project_room(task.project_id))
     socketio.emit("task_updated", payload, to=project_room(task.project_id))
     if activity:
         broadcast_activity(activity, task.project_id)
@@ -2123,9 +1883,6 @@ def security_headers(response):
         # Pages carry CSRF tokens and may contain account-action links; avoid
         # browser/proxy caching of authenticated and anonymous dynamic responses.
         response.headers["Cache-Control"] = "no-store"
-    if request.endpoint in {"verify_email", "reset_password"}:
-        # Prevent token-bearing URLs from being sent as referrers to subresources.
-        response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
 
@@ -2177,6 +1934,3 @@ if __name__ == "__main__":
     if IS_PRODUCTION:
         raise RuntimeError("Do not start production with python app.py. Use the Docker/Gunicorn deployment.")
     socketio.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "5000")), debug=False)
-
-
-
