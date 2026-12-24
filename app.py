@@ -11,13 +11,14 @@ import logging
 import os
 import re
 import secrets
-import smtplib
 from dotenv import load_dotenv
-import ssl
 import threading
+import json
+import os
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 import time
 import unicodedata
-from email.message import EmailMessage
 from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -103,29 +104,13 @@ if IS_PRODUCTION:
     if not TRUST_PROXY:
         missing.append("TRUST_PROXY=1 (only when deployed behind the included Caddy reverse proxy)")
 
-    smtp_host = os.getenv("SMTP_HOST", "").strip()
-    smtp_user = os.getenv("SMTP_USER", "").strip()
-    smtp_password = os.getenv("SMTP_PASSWORD", "")
+    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
     mail_from = os.getenv("MAIL_FROM", "").strip()
-    try:
-        smtp_port_value = int(os.getenv("SMTP_PORT", "587"))
-        if not 1 <= smtp_port_value <= 65535:
-            raise ValueError
-    except ValueError:
-        missing.append("SMTP_PORT (1–65535)")
-    if (not smtp_host or any(char.isspace() for char in smtp_host) or "://" in smtp_host or "/" in smtp_host
-            or any(marker in smtp_host.lower() for marker in ("example.", "your-provider", "your-real"))
-            or not smtp_user or any(char.isspace() for char in smtp_user)
-            or any(marker in smtp_user.lower() for marker in ("your-smtp", "your-real", "placeholder"))
-            or not smtp_password or any(marker in smtp_password.lower() for marker in ("replace", "your-real", "placeholder"))):
-        missing.append("SMTP_HOST/SMTP_USER/SMTP_PASSWORD (real provider credentials)")
+    if not resend_api_key:
+        missing.append("RESEND_API_KEY")
     parsed_from = parseaddr(mail_from)[1]
-    if ("@" not in parsed_from or "example." in parsed_from.lower()
-            or "your-real-domain" in parsed_from.lower()):
-        missing.append("MAIL_FROM (verified sender address for your domain)")
-    if os.getenv("SMTP_USE_SSL", "0") not in {"0", "1"}:
-        missing.append("SMTP_USE_SSL (0 or 1)")
-
+    if "@" not in parsed_from:
+        missing.append("MAIL_FROM (valid sender address)")
     if missing:
         raise RuntimeError("Production configuration missing/invalid: " + ", ".join(dict.fromkeys(missing)))
 else:
@@ -221,17 +206,8 @@ STATUS_LABELS = {
     "done": "Done",
 }
 PRESENCE_TTL_SECONDS = 180
-SMTP_HOST = os.getenv("SMTP_HOST", "")
-try:
-    SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-except ValueError:
-    # Invalid production values are rejected above; keep local development bootable.
-    logging.warning("SMTP_PORT is invalid; using 587 until it is corrected.")
-    SMTP_PORT = 587
-SMTP_USER = os.getenv("SMTP_USER", "")
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
 MAIL_FROM = os.getenv("MAIL_FROM", "")
-SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "0") == "1"
 presence_lock = threading.RLock()
 local_presence: dict[str, dict] = {}
 local_rate_windows: dict[str, list[float]] = {}
@@ -328,33 +304,36 @@ def read_account_token(token: str, purpose: str, max_age: int):
 
 
 def send_account_email(recipient: str, subject: str, body: str) -> bool:
-    """Send transactional mail through configured SMTP with certificate checks."""
-    if not all((SMTP_HOST, SMTP_USER, SMTP_PASSWORD, MAIL_FROM)):
-        app.logger.error("Transactional email attempted without SMTP configuration")
-        return False
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = MAIL_FROM
-    message["To"] = recipient
-    message.set_content(body)
-    try:
-        context = ssl.create_default_context()
-        if SMTP_USE_SSL:
-            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=context, timeout=15) as server:
-                server.login(SMTP_USER, SMTP_PASSWORD)
-                server.send_message(message)
-        else:
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as server:
-                server.ehlo()
-                server.starttls(context=context)
-                server.ehlo()
-                server.login(SMTP_USER, SMTP_PASSWORD)
-                server.send_message(message)
-        return True
-    except (OSError, smtplib.SMTPException):
-        app.logger.exception("Transactional email delivery failed")
+    """Send transactional mail through Resend's HTTPS API."""
+    if not all((RESEND_API_KEY, MAIL_FROM)):
+        app.logger.error("Transactional email attempted without Resend configuration")
         return False
 
+    payload = json.dumps({
+        "from": MAIL_FROM,
+        "to": [recipient],
+        "subject": subject,
+        "text": body,
+    }).encode("utf-8")
+    req = Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {RESEND_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urlopen(req, timeout=15) as response:
+            return 200 <= response.status < 300
+    except HTTPError as exc:
+        app.logger.error("Resend rejected email: HTTP %s", exc.code)
+        return False
+    except URLError:
+        app.logger.exception("Could not reach Resend email API")
+        return False
 
 # ================================================================
 # DATABASE MODELS
@@ -2198,3 +2177,6 @@ if __name__ == "__main__":
     if IS_PRODUCTION:
         raise RuntimeError("Do not start production with python app.py. Use the Docker/Gunicorn deployment.")
     socketio.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "5000")), debug=False)
+
+
+
